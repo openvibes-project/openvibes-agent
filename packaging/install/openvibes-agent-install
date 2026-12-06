@@ -1,0 +1,372 @@
+#!/bin/sh
+# openvibes-agent-install: installs the OpenVIBES agent from its platform and
+# enrolls it, with nothing from the internet (openvibes-agent #154, platform
+# decision #706, protocol P23). Every platform release carries this script
+# and the agent packages; the console's install command fetches it from the
+# platform and checks its SHA-256 before running it:
+#   sudo sh openvibes-agent-install --platform HOST[:PORT] --token TOKEN --ca-sha256 FP [--rules SET,ISSUER,KEY [--alarm-rules SET,ISSUER,KEY]] [--distribution-port PORT]
+# It trusts the platform's CA only if its SHA-256 fingerprint is FP, takes
+# SHA256SUMS and the package for this system from the platform's
+# distribution service with the enrollment token, and installs the package
+# only if its SHA-256 matches and its signature is the OpenVIBES packages
+# key's, which this script carries. Then it configures and enrolls the agent
+# as the website's install.sh --agent does. Agents: Fedora 44+, AlmaLinux
+# and Rocky 9+, Debian 12+, Ubuntu 22.04+ and Arch; x86_64. Stops at the
+# first failure and says what it did.
+set -eu
+
+# The OpenVIBES packages key (packaging/rpm/openvibes-packages.gpg;
+# scripts/test-agent-install.sh checks the copy below matches it).
+KEY_FINGERPRINT=710AD8AFB7AFE6E864C0CDC4E134BAF37786DA36
+# Test hooks (scripts/test-agent-install.sh): another key and its file.
+KEY_FINGERPRINT=${OPENVIBES_KEY_FINGERPRINT:-$KEY_FINGERPRINT}
+AGENT_DIR=/etc/openvibes-agent
+done_so_far="nothing changed"
+
+die() {
+    printf 'openvibes-agent-install: %s (%s)\n' "$1" "$done_so_far" >&2
+    exit 1
+}
+say() { printf 'openvibes-agent-install: %s\n' "$1"; }
+# packages_key: the OpenVIBES packages key, armoured.
+packages_key() {
+    if [ -n "${OPENVIBES_PACKAGES_KEY:-}" ]; then cat "$OPENVIBES_PACKAGES_KEY"; return; fi
+    cat <<'KEY'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mQINBGq5igcBEADFCF496ucmSj6jf6+6bkZoXHpvY76KVVhZOMVMzb3ga2CBlmGr
+vpx1dChbSEYSphyjrIa+PzcTTfgudrlyyJstMvN2yrNIbnv3pXpKmrL+ouKdTdzG
+UPM+DJXKlhPR5vPfQ0EKuoxDRoKTP0vQUq3StGYBgcu6BfzXqk3lBoUzHYwUfJgr
+jGp8mh3dcrDJkRmCNNlE7cgUd9925TQBpjRRfskqDZ38IH0dCIW8s4UpL7ZtpLJB
+PA38NGWTA8rM0qgxGCQn4Wjh/q0PsdnhHijdtpVJPAvEDtmoGt7HrP+xgdhDow04
+H1Nw7yql+eFyAmQy8Rhv4YtjnDOcIVMVrcdSp35ACbL5Q7GR1lco2ZkdFykxXpGE
+YOLcz0sJCoO5B3T3fMrX1IwNEHRI+hxIFzN1FLujq0uNK7XBVUl4xbiTfYwNiMyD
+3d+3So9VNNrlaTZvdt70kL9TczHV0kxCGGsIryoLZWpxgfZ8Z8LAist1GNY9OTc7
+7GYNYhy57+eGNkw13PPO/oQCz0OsGD5pu8JmwVaPiqhv0A5irPyx6Wu0j4Lr5ik8
+rmwmwdBs60sF9E1yKO/l4MT41AonlDZeDeyQ1SiMgn5+5ug90xMtKEnJcLZaeI33
+jtywLp6gg+xF5Yw+Lov6SaQg3SGoXrk1y1qfUZSuZl0R5n5QCuE6Q9BMfwARAQAB
+tEFPcGVuVklCRVMgcGFja2FnZXMgPDI2MDY0NDA3K2l0aXNtZWxpbWVAdXNlcnMu
+bm9yZXBseS5naXRodWIuY29tPokCVwQTAQoAQRYhBHEK2K+3r+boZMDNxOE0uvN3
+hto2BQJquYoHAhsDBQkFo5qABQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheAAAoJ
+EOE0uvN3hto2y6kQAJHBK7fO+R8Aeg8fpLADotkjcvyect6Ea6UVWk/7qO6Mh/Js
+HdN1sJpP3AdagZ9LVmTgSE/IHVKSWqQBhaG/nkz33/WMei9T1Ldhp8oMY/ca7MD8
+Vgkr2m/PjxaFmqCswykNNPlCTs2qbHEogBiCcIfmbGn4FCZJ4W3i8GgCAVe1+e5H
+/CF8XNLsP/fzoomSHc6e/FIl2/sAkYw83J9VUG0XHgmVQRScPeAkBAllkqVs+jw1
+VGxd7Pbm3yros2EROwub4g5FX2FuwMQ9CL0dUbABk6dL1Mqu34NNFsjcC2QSC1qQ
+ggLxE1Dtq3nJhjEsdFt2XtOfiFRbdDomDFQyvvxNIKxcCxrNm4q5LegOaC3/5qfz
+S/LcaDVHQRMLvtv0ktmDZKEHpBFjSfAhGwo5DBe6WfJzFk9K7ayzEOdzeC9ovZW2
+pQfP9b6EMoeypdKwE6fV7bdX0OqsytDCCk4OcDL3k4bzZzzEtHdbGicoM1asAEgm
+3usB4OaOAHZf+LmPi+G9yNfesisWBp+dPFWAf8GLxDD8OPlnY762HEHGDXhGwMCJ
+FhkgjXxuUjwASKBGUkqGucMg4ZLW3AO2EXvLkJBJaeWvMoY9v41rzJInSItCYsmr
+sAjAvVL+F3NW90i7Trp2T6ro1ZyI8JBfsbZD1Cid9hKgOe8awsldA17lhC5k
+=l/Nv
+-----END PGP PUBLIC KEY BLOCK-----
+KEY
+}
+# canonical_ca IN OUT: IN must hold exactly one PEM block, a CERTIFICATE; OUT is rebuilt
+# from that block's bytes alone, and its SHA-256 (of the DER) is printed. Whatever else
+# IN holds never reaches the trusted file: curl and OpenSSL also read other PEM forms
+# (e.g. TRUSTED CERTIFICATE), so checking one block and trusting the whole file would
+# let a man in the middle add a CA of their own next to the real one.
+canonical_ca() {
+    if ! { [ "$(grep -c -- '-----BEGIN ' "$1")" = 1 ] && [ "$(grep -c -- '-----END ' "$1")" = 1 ] &&
+        grep -qx -- '-----BEGIN CERTIFICATE-----' "$1" && grep -qx -- '-----END CERTIFICATE-----' "$1"; }; then
+        die "the platform's CA answer is not exactly one certificate"
+    fi
+    sed -n '/^-----BEGIN CERTIFICATE-----$/,/^-----END CERTIFICATE-----$/p' "$1" |
+        grep -v -- '-----' | tr -d '\r\n' | base64 -d > "$2.der" 2>/dev/null || die "the platform's CA is not valid base64"
+    [ -s "$2.der" ] || die "the platform's CA is empty"
+    { echo '-----BEGIN CERTIFICATE-----'; base64 -w 64 "$2.der"; echo '-----END CERTIFICATE-----'; } > "$2"
+    sha256sum "$2.der" | cut -d' ' -f1
+    rm -f "$2.der"
+}
+# installed NAME: the package is installed, by this system's package manager.
+installed() {
+    case $family in
+        rpm) rpm -q --quiet "$1" ;;
+        deb) dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed' ;;
+        arch) pacman -Q "$1" >/dev/null 2>&1 ;;
+    esac
+}
+# package_files NAME: the files the installed package owns.
+package_files() {
+    case $family in
+        rpm) rpm -ql "$1" ;;
+        deb) dpkg-query -L "$1" ;;
+        arch) pacman -Qlq "$1" ;;
+    esac
+}
+# pick SUMS FAMILY ARCH: the one package for this system that SUMS lists.
+pick() {
+    case $2/$3 in
+        rpm/x86_64) pattern='^openvibes-agent-[0-9][^ /]*\.x86_64\.rpm$' ;;
+        deb/x86_64) pattern='^openvibes-agent_[0-9][^ /]*_amd64\.deb$' ;;
+        arch/x86_64) pattern='^openvibes-agent-[0-9][^ /]*-x86_64\.pkg\.tar\.zst$' ;;
+        *) return 1 ;;
+    esac
+    found=$(cut -d' ' -f3- "$1" | grep -E "$pattern" || true)
+    [ -n "$found" ] && [ "$(printf '%s\n' "$found" | wc -l)" = 1 ] || return 1
+    printf '%s\n' "$found"
+}
+# signed FILE SIG: SIG is a good signature of FILE by the pinned key.
+signed() {
+    sg_home=$(mktemp -d)
+    packages_key | GNUPGHOME=$sg_home gpg --batch -q --import 2>/dev/null || :
+    sg_out=$(GNUPGHOME=$sg_home gpg --batch --status-fd 1 --verify "$2" "$1" 2>/dev/null || :)
+    gpgconf --homedir "$sg_home" --kill all 2>/dev/null || :
+    rm -rf "$sg_home"
+    printf '%s\n' "$sg_out" | grep -Eq "^\[GNUPG:\] VALIDSIG .* $KEY_FINGERPRINT\$"
+}
+# rpm_signed FILE: the RPM carries a signature that checks out against the
+# pinned key, imported into a scratch database (rpm -K alone passes an
+# unsigned package).
+rpm_signed() {
+    rs_db=$(mktemp -d)
+    packages_key > "$rs_db/key.asc"
+    rs_ok=1
+    if rpmkeys --dbpath "$rs_db" --import "$rs_db/key.asc" >/dev/null 2>&1 &&
+        rpmkeys --dbpath "$rs_db" --checksig -v "$1" 2>/dev/null |
+        grep -qiE 'signature, key (id|fingerprint):? *[0-9a-f]+: OK' &&
+        rpmkeys --dbpath "$rs_db" --checksig "$1" >/dev/null 2>&1; then
+        rs_ok=0
+    fi
+    rm -rf "$rs_db"
+    return $rs_ok
+}
+usage() {
+    cat >&2 <<'USAGE'
+usage: openvibes-agent-install --platform HOST[:PORT] --token TOKEN --ca-sha256 FP [--rules SET,ISSUER,KEY [--alarm-rules SET,ISSUER,KEY]] [--distribution-port PORT]
+USAGE
+    exit 2
+}
+# Test hooks (scripts/test-agent-install.sh): one step alone.
+if [ "${1:-}" = --pick ]; then [ $# = 4 ] || usage; pick "$2" "$3" "$4"; exit; fi
+if [ "${1:-}" = --signed ]; then [ $# = 3 ] || usage; signed "$2" "$3"; exit; fi
+if [ "${1:-}" = --packages-key ]; then packages_key; exit 0; fi
+
+platform='' token='' fp='' rules='' alarm_rules='' dport=''
+while [ $# -gt 0 ]; do
+    case $1 in
+        --platform) [ $# -ge 2 ] || usage; platform=$2; shift ;;
+        --token) [ $# -ge 2 ] || usage; token=$2; shift ;;
+        --ca-sha256) [ $# -ge 2 ] || usage; fp=$2; shift ;;
+        --rules) [ $# -ge 2 ] || usage; rules=$2; shift ;;
+        --alarm-rules) [ $# -ge 2 ] || usage; alarm_rules=$2; shift ;;
+        --distribution-port) [ $# -ge 2 ] || usage; dport=$2; shift ;;
+        *) usage ;;
+    esac
+    shift
+done
+
+[ "$(id -u)" = 0 ] || die "run it as root (sudo sh openvibes-agent-install ...)"
+# shellcheck source=/dev/null
+os_id=$(. /etc/os-release && printf %s "$ID")
+# shellcheck source=/dev/null
+os_version=$(. /etc/os-release && printf %s "${VERSION_ID:-}")
+major=${os_version%%.*} family=''
+case $os_id in
+    fedora) [ "${major:-0}" -ge 44 ] 2>/dev/null && family=rpm ;;
+    almalinux|rocky|rhel) [ "${major:-0}" -ge 9 ] 2>/dev/null && family=rpm ;;
+    debian) [ "${major:-0}" -ge 12 ] 2>/dev/null && family=deb ;;
+    ubuntu) [ "${major:-0}" -ge 22 ] 2>/dev/null && family=deb ;;
+    arch) family=arch ;;
+esac
+arch=$(uname -m)
+[ "$arch" = x86_64 ] && [ -n "$family" ] ||
+    die "OpenVIBES agent packages are for Fedora 44+, AlmaLinux and Rocky 9+, Debian 12+, Ubuntu 22.04+ and Arch on x86_64 (this is $os_id $os_version $arch)"
+
+[ -n "$platform" ] && [ -n "$token" ] && [ -n "$fp" ] || usage
+check_set() { # FLAG VALUE
+    case $2 in *[!A-Za-z0-9.:_,-]*) die "$1: unexpected characters" ;; esac
+    set_id=${2%%,*} rest=${2#*,}
+    set_issuer=${rest%%,*} set_key=${rest#*,}
+    { [ -n "$set_id" ] && [ -n "$set_issuer" ] && [ "$rest" != "$2" ] &&
+        [ "${#set_id}" -le 128 ] && [ "${#set_issuer}" -le 128 ] &&
+        [ "$set_key" != "$rest" ] && [ "${#set_key}" = 43 ] &&
+        case $set_key in *[!A-Za-z0-9_-]*) false ;; *) true ;; esac; } ||
+        die "$1: want SET,ISSUER,KEY (SET and ISSUER up to 128 characters, a 43-character base64url key)"
+}
+if [ -n "$rules" ]; then
+    check_set --rules "$rules"
+    rule_set=$set_id rule_issuer=$set_issuer rule_key=$set_key
+fi
+# --alarm-rules: the threat-alarm rule set (P14). It shares --rules'
+# distribution URL, and only a P14 agent gets it (checked after install).
+if [ -n "$alarm_rules" ]; then
+    [ -n "$rules" ] || die "--alarm-rules needs --rules"
+    check_set --alarm-rules "$alarm_rules"
+    alarm_set=$set_id alarm_issuer=$set_issuer alarm_key=$set_key
+    # Two rule sets with one id make the agent refuse its config.
+    [ "$alarm_set" != "$rule_set" ] || die "--alarm-rules: the same rule set as --rules ($rule_set)"
+fi
+host=${platform%:*}
+port=18423
+[ "$host" = "$platform" ] || port=${platform##*:}
+case $host in
+    ''|*[!A-Za-z0-9.-]*|-*|*.) die "--platform: $host is not a DNS name or IPv4 address" ;;
+esac
+case $port in
+    ''|*[!0-9]*) die "--platform: $port is not a port" ;;
+esac
+[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "--platform: $port is not a port"
+# The packages and the rules come from the distribution service, on 18424
+# unless the platform chose another port.
+if [ -n "$dport" ]; then
+    case $dport in
+        *[!0-9]*|0*) die "--distribution-port: $dport is not a port" ;;
+    esac
+    [ "$dport" -ge 1 ] && [ "$dport" -le 65535 ] || die "--distribution-port: $dport is not a port"
+fi
+case $token in
+    *[!A-Za-z0-9_-]*) die "--token is not an enrollment token" ;;
+esac
+[ "${#token}" = 43 ] || die "--token is not an enrollment token"
+fp=$(printf %s "$fp" | tr -d : | tr 'A-F' 'a-f')
+case $fp in
+    *[!0-9a-f]*) die "--ca-sha256 is not a SHA-256 fingerprint" ;;
+esac
+[ "${#fp}" = 64 ] || die "--ca-sha256 is not a SHA-256 fingerprint"
+if [ -f "$AGENT_DIR/agent.toml" ] && ! grep -q '^platform_url = "https://platform.example.com"' "$AGENT_DIR/agent.toml"; then
+    die "an agent is already configured in $AGENT_DIR/agent.toml; to enroll it elsewhere, see docs/components/packaging.md in openvibes-agent"
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# gpg checks the package signatures; minimal images may not have it (the
+# system's own repositories provide it; Arch always has it).
+if ! command -v gpg >/dev/null 2>&1; then
+    case $family in
+        rpm) dnf install -y -q gnupg2 >/dev/null ;;
+        deb) { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q gnupg; } >/dev/null ;;
+        arch) false ;;
+    esac || die "could not install gnupg"
+fi
+
+# The platform's CA, by fingerprint, then the server against it.
+url=https://$host:$port
+curl -fsS --insecure --max-time 10 "$url/v1/ca" -o "$tmp/ca.pem" ||
+    die "could not fetch the platform's CA from $url/v1/ca (is Setup finished there?)"
+ca=$(canonical_ca "$tmp/ca.pem" "$tmp/ca-trusted.pem") || exit 1
+[ "$ca" = "$fp" ] || die "the platform's CA has fingerprint $ca, not the expected $fp"
+curl -fsS --cacert "$tmp/ca-trusted.pem" --max-time 10 "$url/v1/ca" -o /dev/null ||
+    die "the server at $url does not hold a certificate from that CA"
+
+# The package, from the distribution service (P23). The token goes to curl
+# on stdin, never on its command line.
+packages=https://$host:${dport:-18424}/v1/agent-packages
+fetch() { # NAME
+    printf 'user = "enroll:%s"\n' "$token" |
+        curl -fsS -K - --cacert "$tmp/ca-trusted.pem" --max-time 300 -o "$tmp/$1" "$packages/$1"
+}
+# summed NAME: the file matches its line in SHA256SUMS.
+summed() {
+    (cd "$tmp" && grep -E "^[0-9a-f]{64}  $1\$" SHA256SUMS | sha256sum --quiet -c -) >/dev/null 2>&1
+}
+if installed openvibes-agent; then
+    # An agent package already installed (an image, a pinned version) is kept.
+    say "openvibes-agent is already installed; configuring it"
+else
+    fetch SHA256SUMS || die "could not fetch the agent packages from $packages (is the token still valid?)"
+    name=$(pick "$tmp/SHA256SUMS" "$family" "$arch") ||
+        die "the platform carries no agent package for this system ($family, $arch)"
+    say "installing $name from the platform (a minute or two)"
+    fetch "$name" || die "could not fetch $name from the platform"
+    summed "$name" || die "$name does not match its SHA-256"
+    case $family in
+        rpm) rpm_signed "$tmp/$name" || die "$name is not signed with the OpenVIBES packages key" ;;
+        *)
+            fetch "$name.sig" || die "could not fetch $name.sig from the platform"
+            summed "$name.sig" || die "$name.sig does not match its SHA-256"
+            signed "$tmp/$name" "$tmp/$name.sig" || die "$name is not signed with the OpenVIBES packages key" ;;
+    esac
+    case $family in
+        rpm) set -- dnf install -y "$tmp/$name" ;;
+        deb) set -- env DEBIAN_FRONTEND=noninteractive apt-get install -y "$tmp/$name" ;;
+        arch) set -- pacman -U --noconfirm --needed "$tmp/$name" ;;
+    esac
+    "$@" > "$tmp/install.log" 2>&1 || {
+        tail -n 25 "$tmp/install.log" >&2
+        die "the package manager could not install $name"
+    }
+fi
+done_so_far="openvibes-agent installed, not configured"
+platform_url=https://$host
+[ "$port" = 18423 ] || platform_url=$url
+cat > "$tmp/agent.toml" <<EOF
+# Written by the OpenVIBES installer.
+state_dir = "/var/lib/openvibes-agent"
+platform_url = "$platform_url"
+platform_ca_file = "$AGENT_DIR/platform-ca.crt"
+enrollment_token_file = "$AGENT_DIR/token"
+EOF
+# Threat alarms only for an agent that knows the collector: the P14 agent
+# package ships its exec audit rule (in rules.d; from agent #57 on, as a
+# template in /usr/share, copied to rules.d only on audit-fallback hosts);
+# an older agent would refuse the name.
+audit_rule=/etc/audit/rules.d/openvibes-agent.rules
+alarms=''
+if [ -n "$alarm_rules" ] && [ ! -f "$audit_rule" ] &&
+    [ ! -f /usr/share/openvibes-agent/openvibes-agent.rules ]; then
+    say "this agent has no threat alarms (needs openvibes-agent 0.2 or later); --alarm-rules ignored"
+elif [ -n "$alarm_rules" ]; then
+    alarms=yes
+    # Ports and services for the asset view (P15) only for an agent that
+    # knows the collector: its package lists the owners.conf drop-in (by
+    # file list, so a nodocs install counts too). An older agent would
+    # refuse the name; without this list its own default applies.
+    services=''
+    # Two markers: the owners.conf drop-in (P15 agents up to 0.2.5) and the
+    # root-facts helper that replaced it (decisions.md 2026-10-09).
+    if package_files openvibes-agent 2>/dev/null |
+        grep -qE '/owners\.conf$|^/usr/libexec/openvibes-agent/openvibes-agent-facts$'; then
+        services=', "services"'
+    fi
+    cat >> "$tmp/agent.toml" <<EOF
+# Threat alarms: the agent's eBPF watcher, or kernel audit (auditd) as the fallback.
+collectors = ["processes", "packages", "ports", "process_events"$services]
+EOF
+fi
+# Fedora's default audit rules switch syscall auditing off for every task,
+# so an agent reading kernel audit (its rule in rules.d: an audit-fallback
+# host) sees no program starts. Say so; never edit the host's audit rules (a
+# system setting). An eBPF host's agent does not read audit.
+if [ -n "$alarms" ] && [ -f "$audit_rule" ] && grep -Eq '^-a[[:space:]]+(task,never|never,task)' /etc/audit/audit.rules 2>/dev/null; then
+    say "warning: threat alarms can't fire on this host: /etc/audit/audit.rules has '-a task,never'"
+    say "  fix: comment it out in /etc/audit/rules.d/audit.rules and run 'augenrules --load' (new logins and restarted services are watched; a reboot covers everything)"
+fi
+if [ -n "$rules" ]; then
+    cat >> "$tmp/agent.toml" <<EOF
+distribution_url = "https://$host${dport:+:$dport}"
+
+[[rule_sets]]
+id = "$rule_set"
+trusted_keys = [{ issuer_key_id = "$rule_issuer", public_key = "$rule_key" }]
+EOF
+fi
+if [ -n "$alarms" ]; then
+    cat >> "$tmp/agent.toml" <<EOF
+
+[[rule_sets]]
+id = "$alarm_set"
+trusted_keys = [{ issuer_key_id = "$alarm_issuer", public_key = "$alarm_key" }]
+EOF
+fi
+(umask 077 && printf '%s\n' "$token" > "$tmp/token")
+install -m 0644 "$tmp/ca-trusted.pem" "$AGENT_DIR/platform-ca.crt"
+install -o openvibes_agent -g openvibes_agent -m 0600 "$tmp/token" "$AGENT_DIR/token"
+install -o root -g openvibes_agent -m 0640 "$tmp/agent.toml" "$AGENT_DIR/agent.toml"
+done_so_far="openvibes-agent installed and configured"
+start=$(date '+%Y-%m-%d %H:%M:%S')
+systemctl enable --now openvibes-agent || die "the agent did not start (journalctl -u openvibes-agent)"
+i=0
+while [ $i -lt 60 ]; do
+    line=$(journalctl -u openvibes-agent --since "$start" -o cat 2>/dev/null | grep -m1 '^openvibes-agent: enrolled as ' || true)
+    if [ -n "$line" ]; then
+        say "${line#openvibes-agent: }"
+        exit 0
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+die "the agent has not enrolled after 60 seconds; see journalctl -u openvibes-agent"

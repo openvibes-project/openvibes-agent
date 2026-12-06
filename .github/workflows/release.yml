@@ -199,6 +199,9 @@ jobs:
           RPM_SIGNING_PASSPHRASE: ${{ secrets.RPM_SIGNING_PASSPHRASE }}
         run: |
           bash scripts/sign-rpms.sh dist packaging/rpm/openvibes-packages.gpg
+          # The installer (#154): every platform release carries it beside
+          # the packages and serves it to new hosts (platform #706, P23).
+          install -m 0755 packaging/install/openvibes-agent-install dist/
           # Detached signatures: pacman checks the Arch package's (SigLevel
           # Required); the website's publish step checks the .deb's before
           # signing its apt repository (a .deb has no signature inside); the
@@ -208,12 +211,12 @@ jobs:
           GNUPGHOME=$(mktemp -d)
           printf '%s' "$RPM_SIGNING_KEY" | gpg --batch --quiet --import
           printf '%s' "$RPM_SIGNING_PASSPHRASE" > "$GNUPGHOME/pass"
-          for p in dist/*.pkg.tar.zst dist/*.deb dist/*.msi; do
+          for p in dist/*.pkg.tar.zst dist/*.deb dist/*.msi dist/openvibes-agent-install; do
             gpg --batch --pinentry-mode loopback --passphrase-file "$GNUPGHOME/pass" --detach-sign --output "$p.sig" "$p"
             gpg --batch --verify "$p.sig" "$p"
           done
           rm -rf "$GNUPGHOME"
-          (cd dist && sha256sum -- *.rpm *.deb *.pkg.tar.zst *.msi *.sig > SHA256SUMS)
+          (cd dist && sha256sum -- *.rpm *.deb *.pkg.tar.zst *.msi openvibes-agent-install *.sig > SHA256SUMS)
           ls dist
       - name: Publish the release
         env:

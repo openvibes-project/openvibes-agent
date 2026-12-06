@@ -299,10 +299,45 @@ the exe is built on `windows-latest`, the MSI around it in `fedora:44`
 with msitools, and it gets a detached signature with the same key and a
 line in `SHA256SUMS` (no Authenticode signature in the preview, ruling
 #115). The package repository ignores it; it is downloaded from the
-release. If a release for the tag already exists (made by
+release. The release also carries the installer `openvibes-agent-install`
+(`packaging/install/`, #154), signed and listed in `SHA256SUMS` like the
+packages, so every platform release that pins the agent release carries
+and serves it (platform decision #706, protocol P23). If a release for the tag already exists (made by
 hand in the GitHub UI), the packages are uploaded to it instead. The installer there (`install.sh --agent`) sets up
 and enrolls an agent in one command. Spec: openvibes-platform
 `docs/specs/2026-09-27-releases-design.md`.
+
+## The installer from the platform (#154)
+
+`packaging/install/openvibes-agent-install` installs and enrolls an agent
+with nothing from the internet. The console's install command fetches it
+from the platform (`/v1/agent-packages/openvibes-agent-install`, protocol
+P23) and checks its SHA-256 before running it. Its arguments are those of
+the website's `install.sh --agent`: `--platform HOST[:PORT] --token TOKEN
+--ca-sha256 FP [--rules SET,ISSUER,KEY [--alarm-rules SET,ISSUER,KEY]]
+[--distribution-port PORT]`.
+
+1. It checks the platform's CA by fingerprint, as `install.sh` does.
+2. It takes `SHA256SUMS` and the one package for this system (`.rpm`,
+   `.deb` or Arch, x86_64) from the distribution service with the
+   enrollment token as HTTP Basic (user `enroll`, passed to curl on stdin,
+   never on its command line).
+3. It refuses the package unless its SHA-256 matches and its signature is
+   by the OpenVIBES packages key, which the installer carries (a copy of
+   `packaging/rpm/openvibes-packages.gpg`): `rpmkeys` against a scratch
+   database for an RPM (a signature is required), its `.sig` with gpg for
+   the others.
+4. It installs it as a local file with dnf, apt or pacman. An agent
+   already installed is kept.
+5. It configures and enrolls the agent exactly as `install.sh --agent`
+   does, and waits up to 60 s for "enrolled".
+
+It stops at the first failure and says what it had done. The website's
+`install.sh --agent` stays for hosts with internet. Tests:
+`scripts/test-agent-install.sh` (in CI: the carried key is the packages
+key, one package is picked per family, and only a good signature by the
+pinned key passes); the whole install runs in the platform's integration
+test.
 
 ## Failure behaviour
 
