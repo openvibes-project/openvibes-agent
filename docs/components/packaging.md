@@ -325,10 +325,11 @@ the website's `install.sh --agent`: `--platform HOST[:PORT] --token TOKEN
 3. It refuses the package unless its SHA-256 matches and its signature is
    by the OpenVIBES packages key, which the installer carries (a copy of
    `packaging/rpm/openvibes-packages.gpg`): `rpmkeys` against a scratch
-   database for an RPM (a signature is required), its `.sig` with gpg for
-   the others.
-4. It installs it as a local file with dnf, apt or pacman. An agent
-   already installed is kept.
+   database for an RPM (a signature is required), its `.sig` with gpg,
+   or with `sqv` where there is no gpg (Debian), for the others.
+4. It installs it as a local file with dnf, apt or pacman. dnf is tried
+   without its repositories first, so a host without internet works. An
+   agent already installed is kept.
 5. It configures and enrolls the agent exactly as `install.sh --agent`
    does, and waits up to 60 s for "enrolled".
 
