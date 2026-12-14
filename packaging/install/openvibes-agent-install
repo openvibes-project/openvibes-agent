@@ -111,6 +111,14 @@ pick() {
 # signed FILE SIG: SIG is a good signature of FILE by the pinned key.
 signed() {
     sg_home=$(mktemp -d)
+    # Debian ships sqv and no gpg; a host without internet has only that.
+    if ! command -v gpg >/dev/null 2>&1; then
+        packages_key > "$sg_home/key.asc"
+        sg_out=$(sqv --keyring "$sg_home/key.asc" --signature-file "$2" "$1" 2>/dev/null || :)
+        rm -rf "$sg_home"
+        printf '%s\n' "$sg_out" | grep -qix "$KEY_FINGERPRINT"
+        return
+    fi
     packages_key | GNUPGHOME=$sg_home gpg --batch -q --import 2>/dev/null || :
     sg_out=$(GNUPGHOME=$sg_home gpg --batch --status-fd 1 --verify "$2" "$1" 2>/dev/null || :)
     gpgconf --homedir "$sg_home" --kill all 2>/dev/null || :
@@ -233,11 +241,10 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# gpg checks the package signatures; minimal images may not have it (the
-# system's own repositories provide it; Arch always has it).
-if ! command -v gpg >/dev/null 2>&1; then
+# gpg or sqv checks the .deb and Arch signatures (rpmkeys checks an RPM's).
+# Debian ships sqv and Arch gpg, so only a trimmed image lacks both.
+if [ "$family" != rpm ] && ! command -v gpg >/dev/null 2>&1 && ! command -v sqv >/dev/null 2>&1; then
     case $family in
-        rpm) dnf install -y -q gnupg2 >/dev/null ;;
         deb) { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q gnupg; } >/dev/null ;;
         arch) false ;;
     esac || die "could not install gnupg"
@@ -281,7 +288,10 @@ else
             signed "$tmp/$name" "$tmp/$name.sig" || die "$name is not signed with the OpenVIBES packages key" ;;
     esac
     case $family in
-        rpm) set -- dnf install -y "$tmp/$name" ;;
+        # Without the repositories first: dnf refreshes them even for a local
+        # file, and gives up on a host without internet.
+        rpm) if dnf install -y --disablerepo='*' "$tmp/$name" >/dev/null 2>&1; then set -- true
+             else set -- dnf install -y "$tmp/$name"; fi ;;
         deb) set -- env DEBIAN_FRONTEND=noninteractive apt-get install -y "$tmp/$name" ;;
         arch) set -- pacman -U --noconfirm --needed "$tmp/$name" ;;
     esac
